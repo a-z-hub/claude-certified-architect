@@ -1,0 +1,53 @@
+name: Release Ebooks
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows:
+      - Build Guide Markdown to PDF and Commit
+      - Build Guide Markdown to EPUB and Commit
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release-ebooks
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+
+    steps:
+      # The build workflows commit their output after the triggering push,
+      # so release from the tip of main rather than the triggering commit.
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Wait for the other builds
+        id: builds
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/builds-busy.sh
+
+      - uses: actions/setup-python@v7
+        if: steps.builds.outputs.busy == '0' || github.event_name == 'workflow_dispatch'
+        with:
+          python-version: '3.12'
+
+      - name: Install PyMuPDF
+        if: steps.builds.outputs.busy == '0' || github.event_name == 'workflow_dispatch'
+        run: pip install pymupdf
+
+      - name: Publish release
+        if: steps.builds.outputs.busy == '0' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/scripts/release-ebooks.sh

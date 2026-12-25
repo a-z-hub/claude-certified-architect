@@ -1,0 +1,67 @@
+name: Build Guide Markdown to EPUB and Commit
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'guide_*.md'
+      - '.github/workflows/*epub*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: guide-commit-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-epub:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # Pinned: Ubuntu's pandoc ignores dir=rtl in EPUB chapters, which
+      # utils/check_artifacts.py (and so every release) rejects.
+      - name: Install pandoc
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download 3.14 --repo jgm/pandoc --pattern 'pandoc-3.14-1-amd64.deb' --dir "$RUNNER_TEMP"
+          sudo apt-get install -y "$RUNNER_TEMP/pandoc-3.14-1-amd64.deb"
+          pandoc --version | head -1
+
+      - name: Convert guide_*.md to EPUB
+        run: |
+          export LC_ALL=C.UTF-8
+          mkdir -p epub
+          shopt -s nullglob nocaseglob
+          # Tag site links as coming from the EPUB (the Markdown says utm_source=github).
+          # Only this runner's copy changes: commit-generated.sh resets the tree before committing.
+          sed -i 's/utm_source=github/utm_source=epub/g' guide_*.md
+          for file in guide_*.md; do
+            echo "Processing $file"
+            # Extract title from first H1 or filename
+            TITLE=$(grep -m 1 '^# ' "$file" | sed 's/^# //')
+            if [ -z "$TITLE" ]; then
+              TITLE="${file%.*}"
+            fi
+            # Language from the file name as a BCP 47 tag (guide_pt-br.md -> pt-BR),
+            # so readers pick the right fonts, hyphenation and text-to-speech.
+            LANG_CODE="${file#guide_}"; LANG_CODE="${LANG_CODE%.*}"
+            LANG_TAG=$(echo "$LANG_CODE" | awk -F- '{ print (NF > 1) ? $1 "-" toupper($2) : $1 }')
+            DIR_ARGS=()
+            case "$LANG_CODE" in
+              ar|he|ur) DIR_ARGS=(-V dir=rtl --metadata page-progression-direction=rtl) ;;
+            esac
+            # Use -f markdown-yaml_metadata_block to avoid issues with --- in some files
+            pandoc "$file" -o "epub/${file%.*}.epub" -f markdown-yaml_metadata_block+lists_without_preceding_blankline --lua-filter .github/workflows/epub-pre-to-lines.lua --metadata title="$TITLE" --metadata lang="$LANG_TAG" "${DIR_ARGS[@]}" --css .github/workflows/epub-style.css
+          done
+
+      - name: Commit EPUBs back to repo
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/scripts/commit-generated.sh "Update guide EPUBs [skip ci]" epub
